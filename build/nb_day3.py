@@ -326,6 +326,170 @@ n.md("""
 
 ถ้าเหลือเวลา: บันทึก notebook เป็นไฟล์ Python (File → Download as → .py) เพื่อใช้รันกับรอบหน้า
 """)
+# ---------------------------------------------------------------- real data (2569 Q1–Q3)
+n.md("""
+---
+## ข้อมูลจริง (ปี 2569 Q1–Q3)
+
+ใช้ไฟล์สำรวจจริงชุดเดียวกับวันที่ 2 (`qc.load_real` อ่านสำเนา `.pkl` ใน `outputs/` จึงเร็ว) ทำ 3 เรื่องของวันนี้กับข้อมูลจริง:
+1. ราคาต่อตารางเมตรที่ผิดปกติ แยกตามประเภท พร้อมเหตุผลที่น่าจะเป็น
+2. ปรับมาตรฐานชื่อบริษัทและเว็บไซต์ (นับก่อน/หลัง)
+3. เทียบไตรมาส Q1 → Q2 → Q3: ยอดขายสะสมลดลง หน่วยในผังเปลี่ยน และ **คีย์ที่ใช้จับคู่**
+
+### ราคาต่อตารางเมตร
+ราคาต่อ ตร.ม. = ราคาขายต่ำสุด ÷ พื้นที่ใช้สอยจริงต่ำสุด · นอกช่วง 10,000–600,000 บาท → P06 (review)
+ช่วงนี้ตั้งกว้างไว้ก่อน (อยู่ใน `qc.REAL_SETTINGS`) ทีมปรับได้ภายหลัง ไม่รวมที่ดินเปล่า (ไม่มีพื้นที่ใช้สอย)
+""")
+n.source(qc.real_price_per_sqm,
+         note="จาก qc_pipeline.py (ส่วนข้อมูลจริง)\nfrom qc_pipeline import REAL_SETTINGS, real_website_std   # เกณฑ์และตัวช่วยที่ฟังก์ชันใช้")
+n.code("""
+real_raw = qc.load_real(DATA, OUT)
+real = qc.real_price_per_sqm(qc.prepare_real(real_raw))
+SET = qc.REAL_SETTINGS
+display(real.groupby(qc.REAL_TYPE)["ราคาต่อตรม"].describe(percentiles=[0.01, 0.5, 0.99])[["count", "min", "1%", "50%", "99%", "max"]].round(0))
+
+p06 = real[real["chk_P06"] == 1]
+side = np.where(p06["ราคาต่อตรม"] < SET["PPSM_MIN"], "ต่ำกว่า 10,000", "สูงกว่า 600,000")
+pd.crosstab(p06[qc.REAL_TYPE], side, margins=True, margins_name="รวม", colnames=["ราคาต่อ ตร.ม."])
+""")
+n.code("""
+# กรณีเดียวกันอยู่ซ้ำทุกไตรมาส → ดูเป็นกรณีไม่ซ้ำ พร้อมเหตุผลที่น่าจะเป็น
+cases = (p06.drop_duplicates(["q_key", qc.REAL_TYPE, "ราคาขาย/ยูนิต (ต่ำสุด)", "พื้นที่ใช้สอยจริง-ต่ำสุด (ตรม.)"])
+            [[qc.REAL_NAME, qc.REAL_TYPE, "ราคาขาย/ยูนิต (ต่ำสุด)", "ราคาขาย/ยูนิต (สูงสุด)",
+              "พื้นที่ใช้สอยจริง-ต่ำสุด (ตรม.)", "พื้นที่ใช้สอยจริง-สูงสุด (ตรม.)", "ราคาต่อตรม", "P06_reason"]]
+            .sort_values("ราคาต่อตรม"))
+cases = cases.astype({c: "Int64" for c in ["ราคาขาย/ยูนิต (ต่ำสุด)", "ราคาขาย/ยูนิต (สูงสุด)", "ราคาต่อตรม"]})   # แสดงเป็นจำนวนเต็ม
+print(len(p06), "แถว =", len(cases), "กรณีไม่ซ้ำ |", cases["P06_reason"].str.split(":").str[0].value_counts().to_dict())
+cases
+""")
+n.md("""
+อ่านผล:
+- **ต่ำกว่าเกณฑ์** ส่วนใหญ่ถ้าคิดด้วย *ราคาสูงสุด ÷ พื้นที่สูงสุด* จะเข้าช่วง → ราคาต่ำสุดกับพื้นที่ต่ำสุดอาจมาจากคนละแบบบ้าน (หรือเป็นราคาโปรโมชัน) ไม่ใช่ตัวเลขผิด
+- **สูงกว่าเกณฑ์** เป็นห้องชุด/บ้านระดับหรู ราคาหลายสิบถึงหลายร้อยล้าน → เป็นไปได้จริง ตรวจกับโบรชัวร์
+- กฎนี้จึงเป็น **review** เสมอ: โค้ดเสนอพร้อมเหตุผล คนตัดสิน
+
+### ชื่อบริษัทและเว็บไซต์
+- ชื่อบริษัท: `clean_text` (ช่องว่างแปลก เช่น non-breaking space) แล้วใช้ `company_core` (ตัดช่องว่างทั้งหมด) เป็นคีย์ · ชื่อที่คีย์เดียวกัน → เสนอการสะกดที่ใช้บ่อยที่สุด
+- เว็บไซต์: ไฟล์จริงส่วนใหญ่เขียนแบบ `www.โดเมน` จึงใช้แบบนั้นเป็นมาตรฐาน (ตัวเล็ก ไม่มี `http://` ไม่มี `/` ท้าย)
+""")
+n.source(qc.real_website_issue, qc.real_standardise)
+n.code("""
+real = qc.real_standardise(real)
+co = real["ชื่อบริษัท"]
+print("ชื่อบริษัทไม่ซ้ำ: ดิบ", co.nunique(), "| ตัดช่องว่างทั้งหมด (company_core)", co.map(qc.company_core).nunique(),
+      "| แถวที่มี non-breaking space", co.str.contains("\\u00a0").sum(), "| มีช่องว่างหัว/ท้าย", (co != co.str.strip()).sum())
+tidy = qc.clean_text(co)
+groups = tidy.groupby(tidy.map(qc.company_core)).agg(lambda s: sorted(s.unique()))
+display(groups[groups.map(len) > 1].rename("สะกดต่างกันแค่ช่องว่าง").to_frame())
+
+# ชื่อคล้ายกัน (fuzzy) ระหว่างบริษัท: เทียบทุกคู่ด้วย process.cdist (เร็วมาก)
+cores = sorted(set(real["Company_std"].dropna().map(qc.company_core)))
+score = process.cdist(cores, cores, scorer=fuzz.ratio, score_cutoff=90)
+i, j = np.nonzero(np.triu(score, 1))
+company_pairs = pd.DataFrame({"ชื่อ A": np.array(cores)[i], "ชื่อ B": np.array(cores)[j], "คะแนน": score[i, j].astype(float).round(1)})
+company_pairs = company_pairs.sort_values("คะแนน", ascending=False).reset_index(drop=True)
+company_pairs["Decision"] = ""
+digits_only = [re.sub(r"\\d", "", a) == re.sub(r"\\d", "", b) for a, b in zip(company_pairs["ชื่อ A"], company_pairs["ชื่อ B"])]
+print("คู่ชื่อบริษัทที่คล้ายกัน ≥ 90:", len(company_pairs), "| ≥ 95:", (company_pairs["คะแนน"] >= 95).sum(),
+      "| ต่างกันแค่ตัวเลข (บริษัทลูกคนละบริษัท เช่น ...1 / ...4):", sum(digits_only))
+company_pairs[~np.array(digits_only)].head(12)
+""")
+n.code("""
+w = real_raw["Website"]
+print("เว็บไซต์ไม่ซ้ำ (ไม่นับ '-'): ดิบ", w[w != "-"].nunique(), "| หลังปรับมาตรฐาน", real.loc[w != "-", "Website_std"].nunique(),
+      "| แถวที่ไม่เป็นมาตรฐาน", real["chk_F06"].sum(), "| แถวที่เว้นว่าง '-'", (w == "-").sum())
+web = real[real["Website_issue"] != ""]
+web.groupby("Website_issue").agg(แถว=("Website", "size"), ค่าไม่ซ้ำ=("Website", "nunique"),
+                                 ตัวอย่าง=("Website", lambda s: " | ".join(s.drop_duplicates().head(3)))).sort_values("แถว", ascending=False)
+""")
+n.md("""
+คู่ชื่อบริษัทที่คล้ายกันมี **ทั้งที่น่าจะเป็นบริษัทเดียวกันแต่สะกดต่างกัน** (อิสเทิร์น/อีสเทิร์น · พี.เอ็ม.ซี/พีเอ็มซี มีจุด/ไม่มีจุด) **และคนละบริษัทที่ชื่อคล้ายกัน** (ที/วี พร็อพเพอร์ตี้ · เนสท์/เบสท์ · บริษัทลูกที่ต่างกันแค่ตัวเลข 87 คู่) → ห้ามรวมอัตโนมัติ ใส่ช่อง Decision ให้คนตัดสิน
+เพจ Facebook ไม่ใช่เว็บไซต์ ทีมต้องตกลงว่าจะเก็บในช่องนี้หรือแยกช่อง
+
+### เทียบไตรมาส: ก่อนเทียบ ต้องได้คีย์ที่จับคู่ถูก
+เลขแบบสอบถามขึ้นต้นด้วยไตรมาส (`69Q2-4C-11-0098`) ตัด 5 ตัวแรกออกจะได้ `q_key` ที่ใช้ได้ทุกไตรมาส
+คีย์รายแถว = `q_key` + ประเภทบ้าน + ระดับราคา + ชื่ออาคาร · ลองนับว่าแต่ละช่วงจับคู่ได้กี่คีย์
+""")
+n.code("""
+Q = sorted(real[qc.REAL_QUARTER].unique())
+
+def matched(cols):
+    keys = {q: set(map(tuple, g[cols].drop_duplicates().values)) for q, g in real.groupby(qc.REAL_QUARTER)}
+    return {f"{a[-2:]}→{b[-2:]}": f"{len(keys[a] & keys[b]):,} / {len(keys[a]):,}" for a, b in zip(Q[:-1], Q[1:])}
+
+row_key_raw = ["q_key", qc.REAL_TYPE, qc.REAL_BAND, qc.REAL_BUILDING]
+pd.DataFrame({"คีย์รายแถว (ชื่ออาคารตามไฟล์)": matched(row_key_raw), "เลขแบบสอบถามอย่างเดียว": matched(["q_key"])}).T.rename_axis("จับคู่ได้ / คีย์ในไตรมาสก่อน")
+""")
+n.md("""
+คีย์รายแถวจับคู่ Q2→Q3 ได้น้อยลงมาก ดูเหมือนเลขแบบสอบถามถูกเปลี่ยนใหม่ แต่ **เลขแบบสอบถามอย่างเดียวจับคู่ได้ปกติทั้งสองช่วง** → เลขไม่ได้เปลี่ยน ปัญหาอยู่ที่คอลัมน์อื่นในคีย์
+ลองดูว่าแต่ละไตรมาสกรอกช่องที่ไม่มีข้อมูลอย่างไร (`qc.real_blank_codes` นับ % ของ `"-"` และ `"0"` ต่อคอลัมน์ต่อไตรมาส):
+""")
+n.code("""
+blank = qc.real_blank_codes(real_raw)
+blank
+""")
+n.md("""
+**ไฟล์ Q3 เปลี่ยนวิธีกรอกช่องว่างจาก `"-"` เป็น `0`** ในหลายคอลัมน์ (ส่วนแถวแรกที่ช่อง "-" ลดลงตั้งแต่ Q2 คือกรอกข้อมูลครบขึ้น ไม่ใช่ 0)
+- `ชื่ออาคาร` = "0" → คีย์ไม่ตรงกับ "-" ของไตรมาสก่อน = ต้นเหตุที่จับคู่ไม่ได้
+- `เนื้อที่ดิน` = 0 ตร.ว. ของห้องชุด → ถ้ามีใครหาค่าเฉลี่ยเนื้อที่ดิน ค่าจะต่ำผิดโดยไม่มีใครเห็น
+- สิ่งที่ต้องทำ: แจ้งผู้ผลิตข้อมูลให้ใช้รหัสช่องว่างแบบเดียวทุกไตรมาส · ระหว่างนี้ปรับคีย์ให้ "-" และ "0" ในชื่ออาคาร = ไม่มีอาคาร (`building_key` ใน `prepare_real`)
+
+แล้วตรวจไขว้ด้วยคีย์อิสระอีกตัว: **ชื่อโครงการ (ทำความสะอาดแล้ว) + ตำบล**
+""")
+n.code("""
+row_key = ["q_key", qc.REAL_TYPE, qc.REAL_BAND, "building_key"]
+display(pd.DataFrame({"คีย์รายแถว (ชื่ออาคารตามไฟล์)": matched(row_key_raw), "คีย์รายแถว (ปรับช่องว่างแล้ว)": matched(row_key),
+                      "เลขแบบสอบถาม": matched(["q_key"]), "ชื่อโครงการ + ตำบล": matched(["name_key", "ตำบล"])}).T.rename_axis("จับคู่ได้ / คีย์ในไตรมาสก่อน"))
+
+# เลขแบบสอบถามเดิม แต่ชื่อโครงการเปลี่ยน (R07): สองคีย์ไม่ตรงกัน → คนตรวจว่าเลขถูกใช้ซ้ำกับโครงการอื่นหรือแค่เปลี่ยนชื่อ
+proj = qc.real_compare_quarters(qc.real_projects(real))
+proj.loc[proj["chk_R07"] == 1, [qc.REAL_QUARTER, qc.REAL_QNO, "ชื่อโครงการ_ก่อน", qc.REAL_NAME, "ตำบล", "หน่วยในผัง_ก่อน", "หน่วยในผัง"]]
+""")
+n.md("""
+### ยอดขายสะสมลดลง และหน่วยในผังเปลี่ยน (R02 · R06)
+ยอดขายสะสมไม่ควรลดลง (ยกเว้นยกเลิกสัญญา: ค้างจากช่วงที่ 3) เทียบสองระดับ: **รายแถว** (คีย์ที่ปรับแล้ว) กับ **ทั้งโครงการ** (`qc.real_compare_quarters`)
+""")
+n.code("""
+def changes(t):
+    out = {}
+    for a, b in zip(Q[:-1], Q[1:]):
+        m = t.loc[a].merge(t.loc[b], left_index=True, right_index=True, suffixes=("", "_b"))
+        down = m["ขายได้_b"] < m["ขายได้"]
+        proj_down = set(proj.loc[(proj[qc.REAL_QUARTER] == b) & (proj["chk_R02"] == 1), "q_key"])
+        out[f"{a[-2:]}→{b[-2:]}"] = {"ขายได้ลดลง": int(down.sum()),
+                                      "ลดลง แต่ยอดทั้งโครงการไม่ลด": int((down & ~m.index.get_level_values("q_key").isin(proj_down)).sum()),
+                                      "หน่วยในผังเปลี่ยน": int((m["หน่วยในผัง_b"] != m["หน่วยในผัง"]).sum())}
+    return pd.DataFrame(out)
+
+by_row = changes(real.groupby([qc.REAL_QUARTER] + row_key)[["ขายได้", "หน่วยในผัง"]].sum())
+by_proj = proj.groupby(qc.REAL_QUARTER)[["chk_R02", "chk_R06"]].sum().T.loc[:, Q[1:]]
+by_proj.index, by_proj.columns = ["ขายได้ลดลง", "หน่วยในผังเปลี่ยน"], by_row.columns
+display(pd.concat({"รายแถว": by_row, "ทั้งโครงการ": by_proj}))
+
+proj["ขายได้เปลี่ยน"] = proj["ขายได้"] - proj["ขายได้_ก่อน"]
+r02 = proj[proj["chk_R02"] == 1].sort_values("ขายได้เปลี่ยน")
+r02[[qc.REAL_QUARTER, qc.REAL_QNO, qc.REAL_NAME, qc.REAL_STATUS, "ขายได้_ก่อน", "ขายได้", "ขายได้เปลี่ยน", "หน่วยในผัง_ก่อน", "หน่วยในผัง"]].head(8)
+""")
+n.md("""
+อ่านผล:
+- **รายแถวลดลงมากกว่าทั้งโครงการ** และราว 4 ใน 10 ของแถวที่ลดลง (76 และ 58 แถว) อยู่ในโครงการที่ยอดรวมไม่ได้ลด → ยอดขาย "ย้ายแถว" ภายในโครงการเดียวกัน (เช่น ปรับราคาจนย้ายระดับราคา หรือแบ่งแถวใหม่) ไม่ได้หายจริง → ตัดสินที่ระดับโครงการ
+- ระดับโครงการที่ยังลดลง (75 และ 61 โครงการ) → review: ยกเลิกสัญญาจริง หรือกรอกผิด ถ้าหน่วยในผังเปลี่ยนด้วย อาจเป็นการปรับผังโครงการ
+- ทุกรายการเป็น **review** ส่งให้ทีมสำรวจพร้อมตัวเลขสองไตรมาส
+""")
+n.code("""
+with pd.ExcelWriter(OUT / "real_day3_review.xlsx") as xw:
+    cases.to_excel(xw, sheet_name="Price_per_Sqm", index=False)
+    groups[groups.map(len) > 1].map(" | ".join).rename("สะกดต่างกันแค่ช่องว่าง").reset_index(drop=True).to_frame().to_excel(xw, sheet_name="Company_Spacing", index=False)
+    company_pairs.to_excel(xw, sheet_name="Company_Similar", index=False)
+    (web.groupby(["Website_issue", "Website", "Website_std"]).size().rename("แถว").reset_index()
+        .to_excel(xw, sheet_name="Website_Issues", index=False))
+    blank.reset_index().to_excel(xw, sheet_name="Blank_Codes", index=False)
+    keep = [qc.REAL_QUARTER, qc.REAL_QNO, qc.REAL_NAME, "ตำบล", qc.REAL_STATUS, "ชื่อโครงการ_ก่อน",
+            "หน่วยในผัง_ก่อน", "หน่วยในผัง", "ขายได้_ก่อน", "ขายได้", "chk_R02", "chk_R06", "chk_R07"]
+    proj.loc[proj[["chk_R02", "chk_R06", "chk_R07"]].sum(axis=1) > 0, keep].to_excel(xw, sheet_name="Quarter_Changes", index=False)
+print("บันทึก: real_day3_review.xlsx")
+""")
+
 n.md("### สำหรับวิทยากร: เทียบกับเฉลย")
 n.code("""
 KEY = Path("../trainer/answer_key.xlsx")

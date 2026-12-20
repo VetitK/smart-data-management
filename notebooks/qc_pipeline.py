@@ -459,3 +459,279 @@ def compare_with_answer_key(df, key_path, kind, codes):
         rows.append(dict(rule=code, planted=len(planted), found=len(found), matched=len(found & planted),
                          missed=sorted(planted - found), extra=sorted(found - planted)))
     return pd.DataFrame(rows)
+
+
+# ============================================================================= real survey data (2569 Q1–Q3)
+# The real file is different from the training files: Thai column names, one row = one house type /
+# price band inside a project (questionnaire), several quarters in one sheet, "-" = blank everywhere.
+# Everything below is new and separate, so the rules and codes above (synthetic data) stay as they are.
+REAL_FILE = Path("real") / "ตัวอย่าง data ข้อมูลสำรวจQ1-Q369.xlsx"
+REAL_QUARTER, REAL_QNO, REAL_NAME, REAL_STATUS = "ปีสำรวจ", "เลขที่แบบสอบถาม", "ชื่อโครงการ", "สถานะโครงการ"
+REAL_TYPE, REAL_BAND, REAL_BUILDING = "ประเภทบ้าน/ห้องชุด", "ระดับราคา (ประมวลผล)", "ชื่ออาคาร"
+REAL_UNIT_COLS = ["หน่วยในผัง", "ขายได้", "เหลือขาย", "ขายได้ใหม่", "โอนกรรมสิทธิ์ทั้งหมด", "โอนกรรมสิทธิ์ใหม่",
+                  "ยังไม่สร้าง", "อยู่ระหว่างสร้าง", "สร้างเสร็จ", "เริ่มสร้างใหม่", "สร้างเสร็จใหม่",
+                  "เหลือขายยังไม่สร้าง", "เหลือขายอยู่ระหว่างสร้าง", "เหลือขายสร้างเสร็จ",
+                  "ขายได้ยังไม่สร้าง", "ขายได้อยู่ระหว่างสร้าง", "ขายได้สร้างเสร็จ"]
+REAL_MIN_MAX = [("ราคาขาย/ยูนิต (ต่ำสุด)", "ราคาขาย/ยูนิต (สูงสุด)"),
+                ("พื้นที่ใช้สอยจริง-ต่ำสุด (ตรม.)", "พื้นที่ใช้สอยจริง-สูงสุด (ตรม.)"),
+                ("เนื้อที่ดิน-ต่ำสุด (ตรว.)", "เนื้อที่ดิน-สูงสุด (ตรว.)")]
+REAL_NUM_COLS = (REAL_UNIT_COLS + [c for pair in REAL_MIN_MAX for c in pair]
+                 + ["หน้ากว้าง (เมตร)", "ความสูง (ชั้น)", "ห้องนอน", "ห้องน้ำ", "Lat", "Long",
+                    "พื้นที่โครงการ (ไร่)", "พื้นที่โครงการ (งาน)", "พื้นที่โครงการ (ตารางวา)"])
+REAL_DATE_COLS = ["วันเปิดขาย", "วันเริ่มสร้าง", "วันที่คาดว่าจะสร้างเสร็จ"]
+# thresholds for the real file in one place (like the Settings sheet)
+REAL_SETTINGS = {"SOLD_OUT_LIMIT": 6, "PPSM_MIN": 10_000, "PPSM_MAX": 600_000}
+
+REAL_RULES = {
+    "U01": ("จำนวนหน่วย", "error", "หน่วยในผัง ≠ ยังไม่สร้าง + อยู่ระหว่างสร้าง + สร้างเสร็จ"),
+    "U02": ("จำนวนหน่วย", "error", "หน่วยในผัง ≠ ขายได้ + เหลือขาย"),
+    "U04": ("จำนวนหน่วย", "error", "เหลือขาย ≠ ผลรวมเหลือขายตามสถานะก่อสร้าง"),
+    "U05": ("จำนวนหน่วย", "error", "ขายได้ ≠ ผลรวมขายได้ตามสถานะก่อสร้าง"),
+    "N03": ("ยอดขาย", "error", "ขายได้ใหม่มากกว่าขายได้สะสม"),
+    "T01": ("ก่อสร้างและโอน", "error", "โอนกรรมสิทธิ์มากกว่าหน่วยสร้างเสร็จ (ยกเว้นที่ดินเปล่า)"),
+    "T02": ("ก่อสร้างและโอน", "error", "โอนกรรมสิทธิ์มากกว่ายอดขาย"),
+    "T03": ("ก่อสร้างและโอน", "error", "โอนกรรมสิทธิ์ใหม่มากกว่าโอนกรรมสิทธิ์ทั้งหมด"),
+    "H01": ("เงื่อนไขประเภทบ้าน", "error", "ที่ดินเปล่า แต่มีหน่วยอยู่ระหว่างสร้างหรือสร้างเสร็จ"),
+    "X01": ("ค่าผิดปกติ", "error", "จำนวนหน่วยเป็นทศนิยม"),
+    "X02": ("ค่าผิดปกติ", "error", "ค่าต่ำสุดมากกว่าค่าสูงสุด (ราคา พื้นที่ใช้สอย เนื้อที่ดิน)"),
+    "X03": ("ค่าผิดปกติ", "error", "จำนวนหน่วยติดลบ"),
+    "S01": ("สถานะ (ทั้งโครงการ)", "error", "สถานะอนาคต แต่มียอดขาย"),
+    "S05": ("สถานะ (ทั้งโครงการ)", "error", "ปิดการขาย แต่เหลือขายทั้งโครงการตั้งแต่ 6 หน่วย"),
+    "S06": ("สถานะ (ทั้งโครงการ)", "review", "อยู่ระหว่างขาย แต่เหลือขายทั้งโครงการน้อยกว่า 6 หน่วย"),
+    "P06": ("ราคาและพื้นที่", "review", "ราคาต่อ ตร.ม. (ราคาต่ำสุด ÷ พื้นที่ใช้สอยต่ำสุด) นอกช่วง 10,000–600,000 บาท"),
+    "F05": ("รูปแบบและการสะกด", "review", "ชื่อบริษัทมีช่องว่างผิดรูป หรือสะกดต่างจากชื่อเดียวกันแค่ช่องว่าง"),
+    "F06": ("รูปแบบและการสะกด", "review", "เว็บไซต์ไม่อยู่ในรูปแบบมาตรฐาน"),
+    "R02": ("เทียบไตรมาส", "review", "ยอดขายสะสมทั้งโครงการลดลงจากไตรมาสก่อน"),
+    "R06": ("เทียบไตรมาส", "review", "หน่วยในผังทั้งโครงการเปลี่ยนจากไตรมาสก่อน"),
+    "R07": ("เทียบไตรมาส", "review", "เลขแบบสอบถามเดียวกับไตรมาสก่อน แต่ชื่อโครงการต่างกัน"),
+}
+
+
+def to_num(s):
+    """Text -> number. "-" (blank in the survey file), "" and anything that is not a number become NaN."""
+    s = pd.Series(s, dtype="object").astype(str).str.strip().str.replace(",", "", regex=False)
+    return pd.to_numeric(s.where(~s.isin(["-", "", "nan", "None", "<NA>"])), errors="coerce").astype(float)
+
+
+def be_date(s):
+    """Survey dates written 'd/m/2565' (Buddhist Era) -> Timestamp. "-" or a date that does not exist -> NaT."""
+    return pd.to_datetime(pd.Series(s).map(to_date))
+
+
+def rai_ngan_wa_to_sqwah(s):
+    """Land area text 'ไร่-งาน-วา' (e.g. '3-1-18') -> square wah. 1 ไร่ = 4 งาน = 400 ตร.ว., 1 งาน = 100 ตร.ว."""
+    n = r"\s*(\d+(?:\.\d+)?)\s*"
+    parts = pd.Series(s).astype("string").str.extract(f"^{n}-{n}-{n}$").astype(float)
+    return parts[0] * 400 + parts[1] * 100 + parts[2]
+
+
+def quarter_range(q):
+    """'2569-Q3' -> (first day, last day) of that quarter, Gregorian."""
+    year, k = int(q[:4]) - 543, int(q[-1])
+    start = pd.Timestamp(year, 3 * k - 2, 1)
+    return start, start + pd.offsets.QuarterEnd(0)
+
+
+def load_real(data_dir, cache_dir=None, file=REAL_FILE):
+    """Read the real survey file with every cell as text ("-" kept as it is).
+    Reading the xlsx takes ~12 s, so a pickle copy is saved in cache_dir and reused until the xlsx changes."""
+    src = Path(data_dir) / file
+    cache = Path(cache_dir) / (Path(file).stem + ".pkl") if cache_dir else None
+    if cache is not None and cache.exists() and cache.stat().st_mtime >= src.stat().st_mtime:
+        return pd.read_pickle(cache)
+    raw = pd.read_excel(src, dtype=str).fillna("-")
+    if cache is not None:
+        raw.to_pickle(cache)
+    return raw
+
+
+def prepare_real(raw):
+    """Typed copy of the real file: numbers as numbers, dates as dates, plus keys for matching. `raw` is not changed."""
+    df = raw.copy()
+    for col in REAL_NUM_COLS:
+        if col in df:
+            df[col] = to_num(df[col])
+    for col in REAL_DATE_COLS:
+        df[col + "_date"] = be_date(df[col])
+    df["พื้นที่โครงการ_ตรว"] = rai_ngan_wa_to_sqwah(df["พื้นที่โครงการ"])
+    df["q_key"] = df[REAL_QNO].str[5:]                                   # '69Q3-4C-11-0098' -> '4C-11-0098'
+    df["building_key"] = df[REAL_BUILDING].replace({"-": "", "0": ""})   # blank building is "-" in Q1–Q2 but "0" in Q3
+    df["name_key"] = clean_text(df[REAL_NAME]).str.replace(" ", "", regex=False).str.lower()
+    return df
+
+
+def real_rules_rows(df, settings=REAL_SETTINGS):
+    """Row-level arithmetic rules on the real file (after prepare_real)."""
+    built, sold, unsold, tr = df["สร้างเสร็จ"], df["ขายได้"], df["เหลือขาย"], df["โอนกรรมสิทธิ์ทั้งหมด"]
+    vacant = df[REAL_TYPE] == VACANT
+    df["chk_U01"] = (df["หน่วยในผัง"] != df["ยังไม่สร้าง"] + df["อยู่ระหว่างสร้าง"] + built).astype(int)
+    df["chk_U02"] = (df["หน่วยในผัง"] != sold + unsold).astype(int)
+    df["chk_U04"] = (unsold != df["เหลือขายยังไม่สร้าง"] + df["เหลือขายอยู่ระหว่างสร้าง"] + df["เหลือขายสร้างเสร็จ"]).astype(int)
+    df["chk_U05"] = (sold != df["ขายได้ยังไม่สร้าง"] + df["ขายได้อยู่ระหว่างสร้าง"] + df["ขายได้สร้างเสร็จ"]).astype(int)
+    df["chk_N03"] = (df["ขายได้ใหม่"] > sold).astype(int)
+    df["chk_T01"] = (~vacant & (tr > built)).astype(int)
+    df["chk_T02"] = (tr > sold).astype(int)
+    df["chk_T03"] = (df["โอนกรรมสิทธิ์ใหม่"] > tr).astype(int)
+    df["chk_H01"] = (vacant & (df["อยู่ระหว่างสร้าง"] + built > 0)).astype(int)
+    units = df[REAL_UNIT_COLS]
+    df["chk_X01"] = (units.fillna(0) % 1 != 0).any(axis=1).astype(int)
+    df["chk_X02"] = pd.concat([df[lo] > df[hi] for lo, hi in REAL_MIN_MAX], axis=1).any(axis=1).astype(int)
+    df["chk_X03"] = (units < 0).any(axis=1).astype(int)
+    return df
+
+
+def real_price_per_sqm(df, settings=REAL_SETTINGS):
+    """Price per m2 = lowest price / smallest usable area. Outside the range -> P06 with a likely reason."""
+    lo, hi = settings["PPSM_MIN"], settings["PPSM_MAX"]
+    ppsm = df["ราคาขาย/ยูนิต (ต่ำสุด)"] / df["พื้นที่ใช้สอยจริง-ต่ำสุด (ตรม.)"]
+    alt = df["ราคาขาย/ยูนิต (สูงสุด)"] / df["พื้นที่ใช้สอยจริง-สูงสุด (ตรม.)"]
+    fits = lambda x: (x >= lo) & (x <= hi)
+    out = ppsm.notna() & ~fits(ppsm)
+    df["ราคาต่อตรม"] = ppsm.round()
+    df["chk_P06"] = out.astype(int)
+    df["P06_reason"] = np.select(
+        [~out, fits(alt), ppsm < lo, ppsm > hi],
+        ["",
+         "ราคาสูงสุด ÷ พื้นที่สูงสุด อยู่ในช่วง: ราคาต่ำสุดอาจไม่ได้คู่กับพื้นที่ต่ำสุด (ราคาโปรโมชัน หรือคนละแบบบ้าน)",
+         "ถูกมากต่อ ตร.ม.: ตรวจว่าพื้นที่ใช้สอยรวมส่วนอื่นหรือไม่ หรือราคาขาด 0",
+         "แพงมากต่อ ตร.ม.: โครงการระดับหรู ตรวจกับโบรชัวร์ว่าราคา/พื้นที่ถูกต้อง"], "")
+    return df
+
+
+def real_website_std(s):
+    """Website in the style most rows already use: lower case, no http(s)://, no '/' at the end."""
+    return (pd.Series(s).astype("string").str.strip().str.lower()
+            .str.replace(r"^https?://", "", regex=True).str.rstrip("/"))
+
+
+def real_website_issue(s):
+    """Why a website is not standard ("" = standard or blank)."""
+    v = pd.Series(s).astype("string").str.strip()
+    std = real_website_std(v)
+    conditions = [v == "-",
+                  v.str.contains(r"facebook|^fb\s*[:/ ]", case=False, regex=True),
+                  v.str.contains(r"\s", regex=True),
+                  ~std.str.match(r"^[a-z0-9.-]+\.[a-z]{2,}(/.*)?$"),
+                  std.str.contains("/", regex=False),
+                  v != std]
+    labels = ["", "เพจ Facebook ไม่ใช่เว็บไซต์", "มีช่องว่าง", "ไม่ใช่รูปแบบที่อยู่เว็บ",
+              "มี path ต่อท้าย (ควรเป็นโดเมนหลัก)", "ตัวพิมพ์ใหญ่ หรือมี http:// หรือ / ท้าย"]
+    return pd.Series(np.select(conditions, labels, ""), index=v.index)
+
+
+def real_standardise(df):
+    """Suggested company name and website (raw columns kept) + F05/F06 flags."""
+    company = df["ชื่อบริษัท"].astype("string")
+    tidy = clean_text(company)
+    key = tidy.map(company_core)                            # without spaces: 'ทีพี โฮม' and 'ทีพีโฮม' -> same key
+    most_common = tidy.groupby(key).agg(lambda x: x.value_counts().index[0])
+    df["Company_std"] = key.map(most_common)
+    df["chk_F05"] = ((company != tidy) | (tidy != df["Company_std"])).astype(int)
+    df["Website_std"] = real_website_std(df["Website"])
+    df["Website_issue"] = real_website_issue(df["Website"])
+    df["chk_F06"] = (df["Website_issue"] != "").astype(int)
+    return df
+
+
+def real_blank_codes(raw, min_change=0.10):
+    """File-level check (not per row): % of cells written "-" and "0" in each column, per quarter.
+    A column whose share of "-" moves by more than min_change between quarters was filled in a different way."""
+    q = raw[REAL_QUARTER]
+    out = []
+    for col in raw.columns.drop(REAL_QUARTER):
+        dash = raw[col].eq("-").groupby(q).mean()
+        if dash.max() - dash.min() > min_change:
+            zero = raw[col].eq("0").groupby(q).mean()
+            out.append(pd.concat([(100 * dash).round(1).add_prefix('"-" % '),
+                                  (100 * zero).round(1).add_prefix('"0" % ')]).rename(col))
+    return pd.DataFrame(out).rename_axis("คอลัมน์")
+
+
+def real_projects(df):
+    """One row per project per quarter (= one questionnaire). Status is given per project, so judge it on project totals."""
+    g = df.groupby([REAL_QUARTER, REAL_QNO])
+    first = g[["q_key", "name_key", REAL_NAME, "ตำบล", "ประเภท", REAL_STATUS]].first()
+    totals = g[["หน่วยในผัง", "ขายได้", "เหลือขาย", "ขายได้ใหม่"]].sum()
+    return first.join(totals).join(g.size().rename("แถว")).reset_index()
+
+
+def real_status_rules(p, settings=REAL_SETTINGS):
+    """Status against project totals (one row per project per quarter)."""
+    limit, st = settings["SOLD_OUT_LIMIT"], p[REAL_STATUS]
+    p["chk_S01"] = ((st == "อนาคต") & (p["ขายได้"] > 0)).astype(int)
+    p["chk_S05"] = ((st == "ปิดการขาย") & (p["เหลือขาย"] >= limit)).astype(int)
+    p["chk_S06"] = ((st == "อยู่ระหว่างขาย") & (p["เหลือขาย"] < limit)).astype(int)
+    return p
+
+
+def real_compare_quarters(p):
+    """Each project against the same questionnaire (number without the quarter prefix) in the previous quarter."""
+    quarters = sorted(p[REAL_QUARTER].unique())
+    next_q = dict(zip(quarters[:-1], quarters[1:]))
+    prev = p[[REAL_QUARTER, "q_key", REAL_NAME, "name_key", "หน่วยในผัง", "ขายได้"]].copy()
+    prev[REAL_QUARTER] = prev[REAL_QUARTER].map(next_q)      # a Q1 row becomes "previous quarter" of Q2
+    prev = prev.dropna(subset=[REAL_QUARTER])
+    m = p.merge(prev, on=[REAL_QUARTER, "q_key"], how="left", suffixes=("", "_ก่อน"))
+    has_prev = m["ขายได้_ก่อน"].notna()
+    m["chk_R02"] = (has_prev & (m["ขายได้"] < m["ขายได้_ก่อน"])).astype(int)
+    m["chk_R06"] = (has_prev & (m["หน่วยในผัง"] != m["หน่วยในผัง_ก่อน"])).astype(int)
+    m["chk_R07"] = (has_prev & (m["name_key"] != m["name_key_ก่อน"])).astype(int)
+    return m
+
+
+def real_reasons(df, rules=REAL_RULES):
+    """Same idea as add_reasons, written column by column so it stays fast on 39k rows."""
+    chk = df.filter(like="chk_")
+    hit = chk.eq(1).to_numpy()
+    codes = np.array([c[4:] for c in chk.columns])
+    df["n_problems"] = hit.sum(axis=1)
+    df["codes"] = [", ".join(codes[r]) for r in hit]
+    df["reasons"] = [("; ".join(f"{c}: {rules[c][2]}" for c in s.split(", ")) if s else "") for s in df["codes"]]
+    is_error = np.array([rules[c][1] == "error" for c in codes])
+    df["qc_result"] = np.where(hit[:, is_error].any(axis=1), "ไม่ผ่าน",
+                               np.where(df["n_problems"] > 0, "ต้องตรวจสอบเพิ่ม", "ผ่าน"))
+    return df
+
+
+def run_real_qc(raw, settings=REAL_SETTINGS):
+    """All real-file rules in one go. Returns (every row with chk_ columns and reasons, one row per project per quarter)."""
+    df = prepare_real(raw)
+    df = real_rules_rows(df, settings)
+    df = real_price_per_sqm(df, settings)
+    df = real_standardise(df)
+    proj = real_compare_quarters(real_status_rules(real_projects(df), settings))
+    pchk = [c for c in proj.columns if c.startswith("chk_")]
+    df = df.merge(proj[[REAL_QUARTER, REAL_QNO] + pchk], on=[REAL_QUARTER, REAL_QNO], how="left")
+    return real_reasons(df), proj
+
+
+def real_summary(df, rules=REAL_RULES):
+    """Hits per rule: rows, projects (questionnaire per quarter) and rows per quarter."""
+    chk = df.filter(like="chk_")
+    s = pd.DataFrame({"rule": [c[4:] for c in chk.columns]})
+    s["family"] = s["rule"].map(lambda c: rules[c][0])
+    s["severity"] = s["rule"].map(lambda c: rules[c][1])
+    s["description"] = s["rule"].map(lambda c: rules[c][2])
+    s["rows"] = chk.sum().values
+    s["projects"] = [len(df.loc[chk[c] == 1, [REAL_QUARTER, REAL_QNO]].drop_duplicates()) for c in chk.columns]
+    per_q = chk.groupby(df[REAL_QUARTER]).sum().T.reset_index(drop=True)
+    return pd.concat([s, per_q], axis=1)
+
+
+REAL_REPORT_COLS = [REAL_QUARTER, REAL_QNO, REAL_NAME, "qc_result", "n_problems", "codes", "reasons",
+                    "ประเภท", REAL_TYPE, REAL_BAND, REAL_BUILDING, REAL_STATUS, "จังหวัด", "ตำบล",
+                    "หน่วยในผัง", "ขายได้", "เหลือขาย", "ขายได้ใหม่", "โอนกรรมสิทธิ์ทั้งหมด", "สร้างเสร็จ",
+                    "ราคาขาย/ยูนิต (ต่ำสุด)", "พื้นที่ใช้สอยจริง-ต่ำสุด (ตรม.)", "ราคาต่อตรม", "P06_reason",
+                    "ชื่อบริษัท", "Company_std", "Website", "Website_std", "Website_issue"]
+
+
+def write_real_report(df, path, extra_sheets=None):
+    """Issues (rows with a problem, key columns only) + Summary + extra sheets.
+    The full 39k-row table is not written: it is too big to review in Excel and the source file already has it."""
+    issues = df.loc[df["n_problems"] > 0, [c for c in REAL_REPORT_COLS if c in df]]
+    with pd.ExcelWriter(path) as xw:
+        issues.to_excel(xw, sheet_name="Issues", index=False)
+        real_summary(df).to_excel(xw, sheet_name="Summary", index=False)
+        for name, extra in (extra_sheets or {}).items():
+            extra.to_excel(xw, sheet_name=name, index=False)
+    return issues

@@ -59,6 +59,8 @@ pip install pandas openpyxl rapidfuzz jupyter
 ### ข้อมูลที่ใช้ (แบบผสม)
 - `data/dummy/` · **ข้อมูลตัวอย่างจากคุณ Due** (รอเพิ่ม) ใช้สอนแต่ละกฎ เพราะรู้คำตอบล่วงหน้า
 - `data/real/ตัวอย่าง data ข้อมูลสำรวจQ1-Q369.xlsx` · **ข้อมูลสำรวจจริง** ปี 2569 Q1–Q3 (39,372 แถว × 123 คอลัมน์, 1 แถว = 1 ประเภทบ้าน/ระดับราคาในโครงการ) ผู้เรียนเปิดดูได้ ใช้ในส่วน "ข้อมูลจริง" ท้ายแต่ละวัน
+  - ตัวช่วยอยู่ท้าย `notebooks/qc_pipeline.py` (`load_real`, `prepare_real`, `run_real_qc`, กฎใน `REAL_RULES`, เกณฑ์ใน `REAL_SETTINGS`) แยกจากกฎของข้อมูลฝึก
+  - `load_real` เก็บสำเนา `outputs/*.pkl` ไว้อ่านเร็ว (ไม่ commit) · รายงาน: `outputs/real_day2_issues.xlsx`, `real_day3_review.xlsx`, `real_qc_report.xlsx`
 - ไฟล์อื่นใน `data/` (housing/condo round, new_launch_db ฯลฯ) · ข้อมูลสมมติชุดเดิมที่มีข้อผิดพลาดฝังไว้ (`trainer/answer_key.xlsx`) ใช้ไปก่อนจนกว่าข้อมูลจาก `data/dummy/` จะพร้อม
 
 ### วิธีทำงานร่วมกัน

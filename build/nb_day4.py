@@ -295,6 +295,70 @@ n.md("""
 
 **ปิดท้าย:** ความคิดเห็น คำถาม และหัวข้อสำหรับหลักสูตรต่อไป (เช่น การถดถอยและสหสัมพันธ์ หรือภาษา R)
 """)
+# ---------------------------------------------------------------- real data (2569 Q1–Q3)
+n.md("""
+---
+## ข้อมูลจริง (ปี 2569 Q1–Q3)
+
+รันระบบตรวจครบวงจรกับ **ไฟล์สำรวจจริงทั้งไฟล์** ด้วยคำสั่งเดียว `qc.run_real_qc` (รวมทุกอย่างจากส่วนข้อมูลจริงของวันที่ 2–3)
+- ระดับแถว: เลขคณิต (U · N · T · H · X) · ราคาต่อ ตร.ม. (P06) · ชื่อบริษัท/เว็บไซต์ (F05 · F06)
+- ระดับโครงการต่อไตรมาส แล้วส่งผลกลับไปทุกแถวของโครงการ: สถานะ (S01 · S05 · S06) · เทียบไตรมาสก่อน (R02 · R06 · R07)
+- ระดับไฟล์: รหัสช่องว่าง `"-"` / `"0"` ต่อไตรมาส (`qc.real_blank_codes`)
+
+ไม่มี OCR ในส่วนนี้ เพราะข้อมูลจริงไม่มีภาพแบบสอบถาม
+""")
+n.source(qc.run_real_qc,
+         note="จาก qc_pipeline.py: ทุกขั้นตอนของข้อมูลจริงในคำสั่งเดียว\n"
+              "from qc_pipeline import (REAL_SETTINGS, REAL_QUARTER, REAL_QNO, prepare_real, real_rules_rows, real_price_per_sqm,\n"
+              "                         real_standardise, real_projects, real_status_rules, real_compare_quarters, real_reasons)")
+n.code("""
+import time
+t0 = time.perf_counter()
+real_raw = qc.load_real(DATA, OUT)
+t1 = time.perf_counter()
+checked, projects = qc.run_real_qc(real_raw)
+t2 = time.perf_counter()
+print(f"อ่านไฟล์ {t1 - t0:.1f} วินาที · ตรวจทุกกฎ {t2 - t1:.1f} วินาที · {len(checked):,} แถว · {len(projects):,} โครงการ-ไตรมาส")
+pd.crosstab(checked[qc.REAL_QUARTER], checked["qc_result"], margins=True, margins_name="รวม")
+""")
+n.code("""
+# สรุปตามกฎ: จำนวนแถว · จำนวนโครงการ-ไตรมาส · แถวต่อไตรมาส
+real_summary = qc.real_summary(checked)
+real_summary
+""")
+n.code("""
+# สรุปตามหมวด × ไตรมาส (เฉพาะกฎที่เจอ) และระดับไฟล์
+hits = real_summary[real_summary["rows"] > 0]
+display(hits.groupby(["family", "severity"])[[c for c in hits.columns if c.startswith("2569")]].sum())
+blank = qc.real_blank_codes(real_raw)
+print("คอลัมน์ที่วิธีกรอกช่องว่างเปลี่ยนระหว่างไตรมาส:", len(blank))
+blank
+""")
+n.code("""
+issues = qc.write_real_report(checked, OUT / "real_qc_report.xlsx", {
+    "Projects": projects.loc[projects.filter(like="chk_").sum(axis=1) > 0].drop(columns=["q_key", "name_key", "name_key_ก่อน"]),
+    "Blank_Codes": blank.reset_index(),
+})
+print("บันทึก: real_qc_report.xlsx | Issues", f"{len(issues):,}", "แถว (ไม่รวมแถวที่ผ่าน) · Summary · Projects · Blank_Codes")
+issues["codes"].value_counts().head(8).rename("แถว").to_frame()
+""")
+n.md("""
+**อ่านผล:** ทั้งไฟล์ 39,372 แถว ใช้เวลาตรวจราวหนึ่งวินาที (การอ่าน xlsx ครั้งแรกนานกว่าการตรวจ)
+- กฎระดับ **error ได้ 0 ทั้งหมด** → ไม่มีแถว "ไม่ผ่าน" (ผู้ผลิตตรวจเลขคณิตและสถานะมาแล้ว)
+- **ต้องตรวจสอบเพิ่ม 6,444 แถว** ทั้งหมดเป็น review: เว็บไซต์ไม่เป็นมาตรฐาน 5,433 แถว มากที่สุดแต่สำคัญน้อยที่สุด
+- ที่ควรตรวจก่อน (นับเป็นโครงการ-ไตรมาส): R02 ยอดขายสะสมลดลง 136 · S06 สถานะ 139 · R06 หน่วยในผังเปลี่ยน 58 · P06 ราคาต่อ ตร.ม. 42 · R07 เลขแบบสอบถามกับชื่อไม่ตรง 5
+- รหัสช่องว่างที่เปลี่ยน (9 คอลัมน์ ส่วนใหญ่เปลี่ยนใน Q3) ไม่ใช่ปัญหารายแถว แต่ต้องคุยกับผู้ผลิตข้อมูลหนึ่งครั้ง
+
+### ใช้ทุกไตรมาส: เช็กลิสต์
+1. วางไฟล์ไตรมาสใหม่ใน `data/real/` แล้วเรียก `qc.load_real(DATA, OUT, file=...)` (ถ้าไฟล์รวมหลายไตรมาสเหมือนไฟล์นี้ การเทียบไตรมาสทำให้อัตโนมัติ)
+2. เช็กหัวคอลัมน์ก่อนรัน: คอลัมน์ที่กฎใช้ (`qc.REAL_NUM_COLS` ฯลฯ) ต้องมีครบ ชื่อสะกดเหมือนเดิม
+3. ดูตาราง `real_blank_codes`: ช่องว่างยังเป็น `"-"` เหมือนเดิมไหม ถ้าเปลี่ยน แจ้งผู้ผลิตก่อนเทียบไตรมาส
+4. รัน `qc.run_real_qc` → เปิดชีต Summary: กฎ **error ต้องเป็น 0** ถ้าไม่ใช่ ส่งกลับผู้ผลิตก่อนใช้ข้อมูล
+5. กฎ **review** เรียงตามความสำคัญ (R02 · S06 · R07 · P06 ก่อน F05 · F06) ส่งให้ทีมสำรวจตัดสิน แล้วจดผลตัดสินไว้ในไฟล์
+6. ปรับเกณฑ์ที่ `qc.REAL_SETTINGS` ที่เดียว (เกณฑ์ 6 หน่วย ช่วงราคาต่อ ตร.ม.) แล้วรันใหม่
+7. เก็บรายงานแยกชื่อตามไตรมาส (เช่น `real_qc_report_2569Q4.xlsx`) เพื่อเทียบจำนวนธงย้อนหลัง
+""")
+
 n.md("""
 ### แบบทดสอบหลังอบรม (20 ข้อ · ผ่าน ≥ 14 ข้อ = 70%)
 ใช้ 20–25 นาที · เฉลยอยู่ท้าย notebook (ลบส่วนเฉลยก่อนแจก notebook ให้ผู้เรียน)
