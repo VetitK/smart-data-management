@@ -3,3 +3,4 @@ openpyxl
 rapidfuzz
 jupyter
 matplotlib>=3.10
+pillow
