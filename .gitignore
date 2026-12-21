@@ -7,3 +7,6 @@ __pycache__/
 # files written by the notebooks (each day keeps its own outputs/ folder)
 **/outputs/*
 !**/outputs/.gitkeep
+
+# instructor material (answers, builders): kept locally in its own git repo, never shared with students
+instructor/
