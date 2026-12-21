@@ -2,5 +2,8 @@
 __pycache__/
 .ipynb_checkpoints/
 .DS_Store
-outputs/*.pkl
+*.pkl
 ~$*
+# files written by the notebooks (each day keeps its own outputs/ folder)
+**/outputs/*
+!**/outputs/.gitkeep
