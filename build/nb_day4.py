@@ -2,8 +2,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "notebooks"))
+import ai_lab
 import qc_pipeline as qc
-from nb_common import NB, SETUP
+from nb_ai_lab import ANSWER, TrainerOnly, add_ai_lab
+from nb_common import NB, ROOT, SETUP
 
 n = NB()
 n.md("""
@@ -15,7 +17,7 @@ n.md("""
 | เวลา | หัวข้อ (ตามเอกสารหลักสูตร) | ส่วนใน notebook |
 |---|---|---|
 | 08.00–08.30 | ลงทะเบียน | – |
-| 08.30–10.30 | การประยุกต์ใช้ OCR และการตรวจสอบข้อมูลจากเอกสารประกอบ · แปลงข้อมูลจากแบบสอบถาม | ช่วงที่ 1 (+ พิกัด GPS เสริม) |
+| 08.30–10.30 | การประยุกต์ใช้ OCR และการตรวจสอบข้อมูลจากเอกสารประกอบ · แปลงข้อมูลจากแบบสอบถาม | ช่วงที่ 1 (+ แล็บ AI vs เขียนเอง 35 นาที · พิกัด GPS เสริม) |
 | 10.30–12.00 | ออกแบบโครงงาน · กำหนดโจทย์และเลือกกฎ QC | ช่วงที่ 2 |
 | 13.00–14.30 | ฝึกปฏิบัติระบบตรวจสอบแบบครบวงจร · บูรณาการ Excel, Python และกฎ QC เพื่อจัดทำรายงาน | ช่วงที่ 3 |
 | 14.30–16.00 | นำเสนอผลงานกลุ่มและประเมินผลการฝึกอบรม | ช่วงที่ 4 (+ แบบทดสอบหลังอบรม) |
@@ -86,6 +88,125 @@ def read_form(path):
 ocr_raw = pd.DataFrame([read_form(p) for p in FORMS])
 ocr_raw
 """)
+# ---------------------------------------------------------------- AI vs hand-written lab (OCR text)
+LAB_FIELDS = ["Total_Units", "Price"]
+LAB_SETUP = """
+import ai_lab                                                       # ตัวช่วยของแล็บนี้ (notebooks/ai_lab.py)
+df = pd.read_csv(DATA / "ocr_forms" / "ocr_text.csv", dtype=str)    # ข้อความที่ OCR อ่านได้ (บันทึกไว้ ใช้ได้แม้เครื่องไม่มี Tesseract)
+if "ocr_raw" in globals():                                          # เครื่องวิทยากร: ไฟล์นี้ตรงกับผล OCR ด้านบนไหม
+    print("ตรงกับผล OCR ด้านบน:", df.fillna("").astype(str).equals(ocr_raw.fillna("").astype(str)))
+my_result, result = None, None                                      # ✍️ คำตอบเขียนเอง · 🤖 คำตอบจาก AI
+df[["Form_File", "Total_Units", "Price"]]
+"""
+LAB_PROMPT = """
+ai_lab.make_prompt(
+    task="ดึงจำนวนหน่วยทั้งหมดและราคาจากข้อความที่ OCR อ่านได้ ให้เป็นตัวเลข โดยแปลงเลขไทยเป็นเลขอารบิก",
+    columns=["Form_File", "Total_Units", "Price"],
+    notes=["ทุกคอลัมน์เป็นข้อความ (str) · 1 แถว = แบบสอบถาม 1 ใบ",
+           "Total_Units = ข้อความจากช่อง 'จำนวนหน่วยทั้งหมด' ตัวเลขตามด้วยคำว่า หน่วย",
+           "Price = ข้อความจากช่อง 'ราคา' ตัวเลขมีจุลภาค (,) ตามด้วยคำว่า บาท",
+           "บางใบเขียนด้วยเลขไทย (๐–๙) บางใบเลขอารบิก บางช่องปนกัน",
+           "OCR มีตัวอักษรขยะปนหน้า/หลัง และอาจอ่านคำว่า หน่วย/บาท ผิด",
+           "ถ้าอ่านตัวเลขไม่ได้แน่ชัด ให้เป็นค่าว่าง (None) ห้ามเดา"],
+    output="ตารางใหม่ 3 คอลัมน์ Form_File, Total_Units, Price โดย Total_Units และ Price เป็นตัวเลข",
+    examples="\\n".join(["Form_File | Total_Units | Price",
+                         "form_A.png | ๑๒๓ หน่วย  . | ๓,๙๕๐,๐๐๐ บาท",
+                         "form_B.png | 88 หน่วย | 2,790,000 บาท   ;"]),
+    df=df,
+)
+"""
+LAB_HAND = """
+# ✍️ แล็บ · เขียนเอง
+THAI = str.maketrans(«"๐๑๒๓๔๕๖๗๘๙"», «"0123456789"»)          # 💡 ตารางแปลง เลขไทย → เลขอารบิก
+
+def read_number(text, unit):
+    s = str(text).translate(THAI).replace(«","», "")           # 1) แปลงเลขไทย  2) ตัดจุลภาค
+    m = re.search(r"(\\d+)\\s*" + unit, s)                        # 3) ตัวเลขที่อยู่หน้าคำว่า หน่วย / บาท
+    return int(m.group(1)) if m else None                       # อ่านไม่ได้ → ว่าง (ไม่เดา)
+
+my_result = pd.DataFrame({"Form_File": df["Form_File"],
+                          "Total_Units": df["Total_Units"].apply(read_number, unit=«"หน่วย"»),
+                          "Price": df["Price"].apply(read_number, unit=«"บาท"»)})
+my_result
+"""
+LAB_AI = """
+# 🧑‍🏫 ตัวอย่างคำตอบแบบที่ AI มักให้ (ตัวอย่างประกอบการสอน) · ให้ผู้เรียนหาจุดผิดก่อนรัน cell ตรวจ
+result = df[["Form_File"]].copy()
+for col in ["Total_Units", "Price"]:
+    number = df[col].str.extract(r"(\\d+)")[0]                  # ตัวเลขชุดแรกในข้อความ
+    result[col] = pd.to_numeric(number, errors="coerce")
+result
+"""
+LAB_CHECK = """
+truth = pd.read_csv("../trainer/ocr_forms_truth.csv")          # คำตอบที่เชื่อถือได้ = ค่าบนกระดาษจริง (ไฟล์ผู้สอน)
+ai_lab.check_answer(my_result, truth, "✍️ เขียนเอง", id_col="Form_File", fields=["Total_Units", "Price"])
+ai_lab.check_answer(result, truth, "🤖 AI", id_col="Form_File", fields=["Total_Units", "Price"])
+"""
+
+
+def lab_facts():
+    """Run the lab cells' own code on the saved OCR text, so every number in the lab text comes from that code."""
+    import re
+    import pandas as pd
+    df = pd.read_csv(ROOT / "data" / "ocr_forms" / "ocr_text.csv", dtype=str)
+    truth = pd.read_csv(ROOT / "trainer" / "ocr_forms_truth.csv")
+    ns = {"df": df, "pd": pd, "re": re}
+    exec(ANSWER.sub(r"\1", LAB_HAND), ns)
+    exec(LAB_AI, ns)
+    hand = ai_lab.compare(ns["my_result"], truth, id_col="Form_File", fields=LAB_FIELDS)
+    ai = ai_lab.compare(ns["result"], truth, id_col="Form_File", fields=LAB_FIELDS)
+    assert hand["kind"] == ai["kind"] == "cells", (hand, ai)
+    hand_wrong = {k for k, _, _ in hand["wrong"]}
+    # the hand-written code is right: what it still gets wrong is what OCR misread on the image
+    assert hand_wrong == {("form_002.png", "Price"), ("form_004.png", "Price"),
+                          ("form_006.png", "Total_Units"), ("form_006.png", "Price")}, hand_wrong
+    f6 = df.set_index("Form_File").loc["form_006.png", "Total_Units"]
+    t6 = int(truth.set_index("Form_File").loc["form_006.png", "Total_Units"])
+    blank = sum(g is None for _, g, _ in hand["wrong"])
+    ai_price_4 = sorted(ns["result"].loc[ns["result"]["Price"] < 10, "Form_File"])
+    return {"cells": hand["n_cells"], "hand_wrong": len(hand["wrong"]), "hand_blank": blank,
+            "ai_wrong": len(ai["wrong"]), "f6_text": f6.split()[0], "f6_truth": t6,
+            "ai_tiny_price": len(ai_price_4), "ai_nan_units": int(ns["result"]["Total_Units"].isna().sum())}
+
+
+L = lab_facts()
+
+add_ai_lab(
+    TrainerOnly(n),
+    heading="### 🤖 แล็บ: AI vs เขียนเอง · ดึงตัวเลขจากข้อความ OCR (09.15–09.50)",
+    task="เขียนโค้ดดึงจำนวนหน่วยทั้งหมดและราคาจากข้อความที่ OCR อ่านได้ แปลงเลขไทยเป็นเลขอารบิก",
+    shape="ตาราง 1 แถวต่อแบบสอบถาม 1 ใบ คอลัมน์ `Form_File`, `Total_Units`, `Price` (ตัวเลข · อ่านไม่ได้ = ว่าง)",
+    setup=LAB_SETUP, prompt=LAB_PROMPT, hand=LAB_HAND,
+    hand_intro="3 ขั้น: แปลงเลขไทยด้วย `str.maketrans` · ตัดจุลภาค · หาตัวเลขที่อยู่หน้าคำว่า หน่วย/บาท ด้วย `re.search` · ช่อง 💡 คือจุดที่ผู้เรียนต้องคิดเอง",
+    ai_example=LAB_AI,
+    ai_intro=(f"ใช้ \"ตัวเลขชุดแรก\" ของข้อความ → ราคา `4,680,000` ได้แค่ **4** (หยุดที่จุลภาค) และ `pd.to_numeric` อ่านเลขไทยไม่ได้ → ว่าง "
+              f"ไม่ตรงกับกระดาษ {L['ai_wrong']} จาก {L['cells']} ช่อง ไม่มี error เตือนเลย"),
+    check=LAB_CHECK,
+    after_check=f"""
+**อ่านผล:** โค้ดเขียนเองที่ถูกต้อง ก็ยังไม่ตรงกับกระดาษ {L['hand_wrong']} ช่อง เพราะ **OCR อ่านภาพผิดเอง**
+เช่น ใบที่ 6 ช่องจำนวนหน่วย OCR อ่านได้ `{L['f6_text']}` แต่บนกระดาษคือ {L['f6_truth']} · อีก {L['hand_blank']} ช่องโค้ดตอบว่า "ว่าง" เพราะ OCR อ่านคำว่า บาท ไม่ออก (และตัวเลขในช่องนั้นก็อ่านผิดด้วย)
+→ โค้ดแก้ภาพที่อ่านผิดไม่ได้ ต้องให้คนเปิดภาพใน `data/ocr_forms/` ตัดสิน · คำตอบ "ว่าง" คือโค้ดบอกว่าไม่แน่ใจ ซึ่งปลอดภัยกว่าเดาตัวเลขผิด
+""",
+    questions="""
+    1. AI จัดการเลขไทยและจุลภาคอย่างไร ราคาที่ได้สมเหตุสมผลไหม (บ้านราคา 4 บาท?)
+    2. ช่องไหนที่ทั้งสองวิธีไม่ตรงเหมือนกัน เปิดภาพใน `data/ocr_forms/` ดูว่าใครผิด: โค้ด หรือ OCR
+    3. ตอบ "ว่าง" กับตอบตัวเลขที่ผิด แบบไหนอันตรายกว่าเมื่ออยู่ในรายงาน
+    4. งานแบบสอบถามกระดาษ ส่งอะไรให้ AI ได้ อะไรห้ามส่ง (ภาพแบบสอบถามจริงและข้อความ OCR จริง = ข้อมูลลูกค้า)
+    """,
+    note=f"""
+    **เวลา 35 นาที (09.15–09.50 หลังสาธิต OCR):** 5 โจทย์ + กติกา · 10 เขียนเอง · 10 ถาม AI · 5 ตรวจ · 5 คุย · แล้วใช้ cell "เปลี่ยนข้อความเป็นฟิลด์" ถัดไปเป็นเฉลย
+    - แล็บใช้ข้อความ OCR ที่บันทึกไว้ใน `data/ocr_forms/ocr_text.csv` (ผลของ `read_form` ด้านบน) เครื่องผู้เรียนจึงไม่ต้องมี Tesseract
+    - คำตอบที่เชื่อถือได้: ค่าบนกระดาษใน `trainer/ocr_forms_truth.csv` · โค้ดที่ถูกต้องยังต่าง {L['hand_wrong']} จาก {L['cells']} ช่อง (OCR อ่านผิด) · ตัวอย่าง AI ต่าง {L['ai_wrong']} ช่อง
+    - ข้อผิดพลาดที่ AI มักทำกับโจทย์นี้:
+      - ไม่แปลงเลขไทย: `pd.to_numeric("๑๒๑")` ได้ค่าว่าง (ตัวอย่างใน cell ผู้สอน: จำนวนหน่วยว่าง {L['ai_nan_units']} ใบ) · ระวัง `int("๑๒๑")` ของ Python แปลงได้ จึงอาจดูเหมือนถูกในบางโค้ด
+      - ไม่ตัดจุลภาค: ได้ตัวเลขก่อนจุลภาคแรก (ราคา 3–4 บาท {L['ai_tiny_price']} ใบ)
+      - หยิบผิดตัว: ตัวเลขชุดแรกหรือชุดสุดท้ายของบรรทัด แทนตัวเลขหน้าคำว่า หน่วย/บาท · หรือเอาตัวเลขทุกตัวในบรรทัดมาต่อกัน
+      - เดาค่าเมื่ออ่านไม่ออก (เช่น ใส่ 0) แทนการเว้นว่างให้คนตรวจ
+    - **ไม่มีอินเทอร์เน็ต:** ฉาย cell "ตัวอย่างคำตอบแบบที่ AI มักให้" ให้ผู้เรียนหาจุดผิดก่อน แล้วรัน cell ตรวจ (ตัวอย่างนี้แต่งขึ้นเพื่อการสอน อย่าบอกว่ามาจาก AI ตัวใด)
+    - **เตรียมล่วงหน้า:** Wi-Fi · ผู้เรียนล็อกอินแชต AI แบบฟรีไว้ก่อน · โปรเจกเตอร์ · ไฟล์ `data/ocr_forms/` (ภาพ + ocr_text.csv) บนเครื่องผู้เรียน · ย้ำว่าห้ามอัปโหลดภาพแบบสอบถามจริงเข้า AI
+    """,
+    extra_no=" · ข้อความ OCR จริงจากแบบสอบถาม",
+)
 n.md("""
 ### เปลี่ยนข้อความเป็นฟิลด์
 - เลขไทย → เลขอารบิก: `str.maketrans("๐๑๒๓๔๕๖๗๘๙", "0123456789")`
