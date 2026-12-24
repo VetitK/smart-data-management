@@ -10,3 +10,8 @@ __pycache__/
 
 # instructor material (answers, builders): kept locally in its own git repo, never shared with students
 instructor/
+
+# real survey data: confidential, handed out in class, never committed
+data/real/*
+!data/real/README.md
+day4/filled_forms.pdf
